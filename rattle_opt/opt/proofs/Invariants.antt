@@ -1,0 +1,50 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌<◌, ◌-◌, ◌≤◌
+from Rattle.bitsandbytes_opt.crate.given use absmax_f32x8_opt-given, quantize_block_opt-given
+from Rattle.bitsandbytes_opt.specs use
+    absmax_prefix, f32_same, hmax8_spec, is_nonneg, lane_f32, quantize_elem_spec
+from native.List use get_or, length
+from std.Path use ◌≡◌
+
+abbrev pub absmax_f32x8_opt {𝓁} : absmax_f32x8_opt-given {𝓁, _}
+absmax_f32x8_opt = record {
+  vec_scan = λ now.
+    (now.i ≤ length now.src.now)
+    × ((l : ℕ) → l < 8 → is_nonneg (lane_f32 now.vmax l))
+    × f32_same
+        (hmax8_spec
+            (lane_f32 now.vmax 0) (lane_f32 now.vmax 1)
+            (lane_f32 now.vmax 2) (lane_f32 now.vmax 3)
+            (lane_f32 now.vmax 4) (lane_f32 now.vmax 5)
+            (lane_f32 now.vmax 6) (lane_f32 now.vmax 7))
+        (absmax_prefix now.src.now now.i);
+  vec_scan-measure = λ now. now.n - now.i;
+  tail = λ now.
+    (now.i ≤ length now.src.now)
+    × f32_same now.amax (absmax_prefix now.src.now now.i);
+  tail-measure = λ now. now.n - now.i;
+}
+
+abbrev pub quantize_block_opt {𝓁} : quantize_block_opt-given {𝓁, _}
+quantize_block_opt = record {
+  zero_fill = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.src.now)
+    × ((k : ℕ) → k < now.i → get_or now.out.old k 0 ≡ 0);
+  zero_fill-measure = λ now. now.n - now.i;
+  vec_quant = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.src.now)
+    × ((k : ℕ) → k < now.i →
+        get_or now.out.old k 0 ≡ quantize_elem_spec now.lut.now (lane_f32 now.src.now k) now.amax);
+  vec_quant-measure = λ now. now.n - now.i;
+  tail = λ now.
+    (now.i ≤ now.n)
+    × (length now.out.old ≡ length now.src.now)
+    × ((k : ℕ) → k < now.i →
+        get_or now.out.old k 0 ≡ quantize_elem_spec now.lut.now (lane_f32 now.src.now k) now.amax);
+  tail-measure = λ now. now.n - now.i;
+}

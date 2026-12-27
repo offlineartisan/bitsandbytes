@@ -1,0 +1,342 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod AbsmaxAlgebra
+
+from Prim.Native.Nat use bit_and, suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.bitsandbytes_opt.crate.needs use
+    absmax_f32x8_opt-tail-preserved-goal, absmax_f32x8_opt-vec_scan-preserved-goal,
+    norm_to_lut_index_f32x8-returns-goal, quantize_block_opt-returns-clause-vals-goal,
+    quantize_block_opt-vec_quant-preserved-goal, vmax_f32x8-returns-goal,
+    vmin_f32x8-returns-goal
+from Rattle.bitsandbytes_opt.crate.proofs.AbsmaxAlgebra use
+    absmax_prefix_nonneg, absmax_step_nonneg, eq_absmax_step_congr, eq_amax_congr, eq_nonneg_refl,
+    eq_quantize_elem_congr, f32_same_refl, f32_same_sym, f32_same_trans, hmax8_step_lane,
+    zero32_nonneg
+from Rattle.bitsandbytes_opt.specs use
+    aabb_max_spec, abs_f32, absmax_prefix, absmax_step, clamp_m1_1, clane_f32, f32_same, half32,
+    hmax8_spec, is_nonneg, lane_f32, lut_half_max32, neg_one32, norm_to_lut_index_spec,
+    one32, quantize_elem_spec, robust_min_spec, zero32
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Lemmas.Numbers.Simd use lanes
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from Rattle.dsp_core.specs.Lemmas.Canon use
+    add-canon-l, add-canon-r, canon, canon-idem, float_as_unsigned-canon, fma-canon-a,
+    lt_canon_l, lt_canon_r, mul-canon-r
+from Rattle.dsp_core.specs.Lemmas.IntSimdLanes use get_elem_to_get_or, mask_len8
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use
+    elem_lane_f32, simd_abs, simd_add_cr, simd_f32_to_u, simd_fma, simd_lt, simd_mul,
+    simd_select, splat_lane_eq, u_bin_lane, u_splat_lane
+from RattleGenerated.Prelude use Some, length, ◌⊎◌
+from RattleIeee.Arithmetic use add, div, mul, mul_add
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary32, canonicalize
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use elements, get_elem?, get_elem?-eq-get_or, get_or, get_or-set-ne, lengths, set
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic =
+    ( auto, with_elements, canon, lanes, elements, lengths, elem_lane_f32
+    , get_elem?-eq-get_or, bit_and-two-pow-sub-one, float_as_unsigned-canon )
+
+pub vmax_f32x8-returns {𝓁} : vmax_f32x8-returns-goal {𝓁}
+vmax_f32x8-returns known l hlt =
+    let ha = known.args.a in
+    let hb = known.args.b in
+    let hsel = simd_select known.simd_lt.result hb ha known.select.result l
+        known.select.ensures.value
+        (mask_len8 lt ha hb known.simd_lt.result l known.simd_lt.ensures.value known.ranges.a-length known.ranges.b-length hlt)
+        (grind only (known.ranges.b-length, hlt))
+        (grind only (known.ranges.a-length, hlt)) in
+    let hlt_eq = simd_lt ha hb known.simd_lt.result l
+        known.simd_lt.ensures.value
+        (grind only (known.ranges.a-length, hlt))
+        (grind only (known.ranges.b-length, hlt)) in
+    ap canonicalize (hsel ∙ ap (λ c. cond c (lane_f32 hb l) (lane_f32 ha l)) hlt_eq)
+
+pub vmin_f32x8-returns {𝓁} : vmin_f32x8-returns-goal {𝓁}
+vmin_f32x8-returns known l hlt =
+    let ha = known.args.a in
+    let hb = known.args.b in
+    let hsel = simd_select known.simd_lt.result ha hb known.select.result l
+        known.select.ensures.value
+        (mask_len8 lt ha hb known.simd_lt.result l known.simd_lt.ensures.value known.ranges.a-length known.ranges.b-length hlt)
+        (grind only (known.ranges.a-length, hlt))
+        (grind only (known.ranges.b-length, hlt)) in
+    let hlt_eq = simd_lt ha hb known.simd_lt.result l
+        known.simd_lt.ensures.value
+        (grind only (known.ranges.a-length, hlt))
+        (grind only (known.ranges.b-length, hlt)) in
+    ap canonicalize (hsel ∙ ap (λ c. cond c (lane_f32 ha l) (lane_f32 hb l)) hlt_eq)
+
+pub norm_to_lut_index_f32x8-returns {𝓁} : norm_to_lut_index_f32x8-returns-goal {𝓁}
+norm_to_lut_index_f32x8-returns known l hlt =
+    let hneg = splat_lane_eq 8 neg_one32 known.splat-neg_one.result l known.splat-neg_one.ensures.value hlt in
+    let hone = splat_lane_eq 8 one32 known.splat-one.result l known.splat-one.ensures.value hlt in
+    let hhalf = splat_lane_eq 8 half32 known.splat-half.result l known.splat-half.ensures.value hlt in
+    let hlut = splat_lane_eq 8 lut_half_max32 known.splat-lut_half_max.result l known.splat-lut_half_max.ensures.value hlt in
+    let hc0 = known.vmax_f32x8-c0.ensures.value l hlt in
+    let hc1 = known.vmin_f32x8-c1.ensures.value l hlt in
+    let hadd = simd_add_cr known.vmin_f32x8-c1.result known.splat-one.result known.add.result l
+        known.add.ensures.value (grind only (known.vmin_f32x8-c1.range-length, hlt)) (grind only (known.splat-one.range-length, hlt)) in
+    let hfma = simd_fma known.add.result known.splat-lut_half_max.result known.splat-half.result known.mul_add-scaled.result l
+        known.mul_add-scaled.ensures.value (grind only (known.add.range-length, hlt)) (grind only (known.splat-lut_half_max.range-length, hlt)) (grind only (known.splat-half.range-length, hlt)) in
+    let hcvt = simd_f32_to_u (float_as_unsigned 32) known.mul_add-scaled.result known.cast.result l
+        known.cast.ensures.value (grind only (known.mul_add-scaled.range-length, hlt)) in
+    let hmask = u_splat_lane 8 65535 l known.splat.result known.splat.ensures.value hlt in
+    let hand = u_bin_lane bit_and known.cast.result known.splat.result known.bitand.result l
+        known.bitand.ensures.value (grind only (known.cast.range-length, hlt)) (grind only (known.splat.range-length, hlt)) in
+    let hmod = bit_and-two-pow-sub-one 16 (get_or known.cast.result l 0) in
+    grind only (hneg, hone, hhalf, hlut, hc0, hc1, hadd, hfma, hcvt, hmask, hand, hmod, canon, float_as_unsigned-canon)
+
+pub absmax_f32x8_opt-vec_scan-preserved {𝓁} : absmax_f32x8_opt-vec_scan-preserved-goal {𝓁}
+absmax_f32x8_opt-vec_scan-preserved known =
+    let (hi, hnn, hsame) = known.vec_scan.invariant in
+    let hload = known.load_f32x8-v.ensures.value in
+    let hvp = known.vmax_f32x8-vmax.ensures.value in
+    let habs : (l : ℕ) → l < 8 → lane_f32 known.abs.result l ≡ abs_f32 (lane_f32 known.args.src.now (known.vec_scan.i + l)) =
+        λ l hlt.
+            simd_abs known.load_f32x8-v.result known.abs.result l known.abs.ensures.value (grind only (known.load_f32x8-v.range-length, hlt))
+            ∙ ap abs_f32 (hload l hlt) in
+    let hlane : (l : ℕ) → l < 8 → f32_same (lane_f32 known.vmax_f32x8-vmax.result l) (absmax_step (lane_f32 known.vec_scan.vmax l) (lane_f32 known.args.src.now (known.vec_scan.i + l))) =
+        λ l hlt.
+            let h1 = hvp l hlt in
+            let h2 = habs l hlt in
+            let hstep_nn = absmax_step_nonneg (lane_f32 known.vec_scan.vmax l) (lane_f32 known.args.src.now (known.vec_scan.i + l)) (hnn l hlt) in
+            let h_eq_raw : canonicalize (lane_f32 known.vmax_f32x8-vmax.result l) ≡ canonicalize (absmax_step (lane_f32 known.vec_scan.vmax l) (lane_f32 known.args.src.now (known.vec_scan.i + l))) =
+                h1 ∙ ap (λ x. canonicalize (aabb_max_spec (lane_f32 known.vec_scan.vmax l) x)) h2 in
+            grind only (h_eq_raw, hnn l hlt, hstep_nn) in
+    let hstep8 = hmax8_step_lane
+        (lane_f32 known.vec_scan.vmax 0) (lane_f32 known.vec_scan.vmax 1)
+        (lane_f32 known.vec_scan.vmax 2) (lane_f32 known.vec_scan.vmax 3)
+        (lane_f32 known.vec_scan.vmax 4) (lane_f32 known.vec_scan.vmax 5)
+        (lane_f32 known.vec_scan.vmax 6) (lane_f32 known.vec_scan.vmax 7)
+        (lane_f32 known.args.src.now (known.vec_scan.i + 0))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 1))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 2))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 3))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 4))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 5))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 6))
+        (lane_f32 known.args.src.now (known.vec_scan.i + 7))
+        (hnn 0 omega) (hnn 1 omega) (hnn 2 omega) (hnn 3 omega)
+        (hnn 4 omega) (hnn 5 omega) (hnn 6 omega) (hnn 7 omega) in
+    let h_hmax_congr =
+        let h_a0 = hlane 0 omega in let h_a1 = hlane 1 omega in
+        let h_a2 = hlane 2 omega in let h_a3 = hlane 3 omega in
+        let h_a4 = hlane 4 omega in let h_a5 = hlane 5 omega in
+        let h_a6 = hlane 6 omega in let h_a7 = hlane 7 omega in
+        let c01 = eq_amax_congr _ _ _ _ h_a0 h_a1 in
+        let c23 = eq_amax_congr _ _ _ _ h_a2 h_a3 in
+        let c45 = eq_amax_congr _ _ _ _ h_a4 h_a5 in
+        let c67 = eq_amax_congr _ _ _ _ h_a6 h_a7 in
+        let c03 = eq_amax_congr _ _ _ _ c01 c23 in
+        let c47 = eq_amax_congr _ _ _ _ c45 c67 in
+        eq_amax_congr _ _ _ _ c03 c47 in
+    let h_seq8 =
+        let s0 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 0)) hsame in
+        let s1 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 1)) s0 in
+        let s2 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 2)) s1 in
+        let s3 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 3)) s2 in
+        let s4 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 4)) s3 in
+        let s5 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 5)) s4 in
+        let s6 = eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 6)) s5 in
+        eq_absmax_step_congr _ _ (lane_f32 known.args.src.now (known.vec_scan.i + 7)) s6 in
+    let h_chain = f32_same_trans _ _ _ h_hmax_congr (f32_same_trans _ _ _ hstep8 h_seq8) in
+    let h_idx : known.i.result ≡ suc (suc (suc (suc (suc (suc (suc (suc known.vec_scan.i))))))) = omega in
+    let h_seq_eq :
+        absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step
+            (absmax_prefix known.args.src.now known.vec_scan.i)
+            (lane_f32 known.args.src.now (known.vec_scan.i + 0)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 1)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 2)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 3)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 4)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 5)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 6)))
+            (lane_f32 known.args.src.now (known.vec_scan.i + 7))
+        ≡ absmax_prefix known.args.src.now known.i.result =
+        let i0 = known.vec_scan.i in
+        let e0 : i0 + 0 ≡ i0 = omega in
+        let e1 : i0 + 1 ≡ suc i0 = omega in
+        let e2 : i0 + 2 ≡ suc (suc i0) = omega in
+        let e3 : i0 + 3 ≡ suc (suc (suc i0)) = omega in
+        let e4 : i0 + 4 ≡ suc (suc (suc (suc i0))) = omega in
+        let e5 : i0 + 5 ≡ suc (suc (suc (suc (suc i0)))) = omega in
+        let e6 : i0 + 6 ≡ suc (suc (suc (suc (suc (suc i0))))) = omega in
+        let e7 : i0 + 7 ≡ suc (suc (suc (suc (suc (suc (suc i0)))))) = omega in
+        let f = lane_f32 known.args.src.now in
+        let p0 = ap (λ k. absmax_step (absmax_prefix known.args.src.now i0) (f k)) e0 in
+        let p1 = ap (λ x. absmax_step x (f (i0 + 1))) p0 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc i0)) (f k)) e1 in
+        let p2 = ap (λ x. absmax_step x (f (i0 + 2))) p1 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc i0))) (f k)) e2 in
+        let p3 = ap (λ x. absmax_step x (f (i0 + 3))) p2 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc (suc i0)))) (f k)) e3 in
+        let p4 = ap (λ x. absmax_step x (f (i0 + 4))) p3 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc (suc (suc i0))))) (f k)) e4 in
+        let p5 = ap (λ x. absmax_step x (f (i0 + 5))) p4 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc (suc (suc (suc i0)))))) (f k)) e5 in
+        let p6 = ap (λ x. absmax_step x (f (i0 + 6))) p5 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc (suc (suc (suc (suc i0))))))) (f k)) e6 in
+        let p7 = ap (λ x. absmax_step x (f (i0 + 7))) p6 ∙ ap (λ k. absmax_step (absmax_prefix known.args.src.now (suc (suc (suc (suc (suc (suc (suc i0)))))))) (f k)) e7 in
+        p7 ∙ sym (ap (absmax_prefix known.args.src.now) h_idx) in
+    let lhs_hmax = hmax8_spec
+        (lane_f32 known.vmax_f32x8-vmax.result 0) (lane_f32 known.vmax_f32x8-vmax.result 1)
+        (lane_f32 known.vmax_f32x8-vmax.result 2) (lane_f32 known.vmax_f32x8-vmax.result 3)
+        (lane_f32 known.vmax_f32x8-vmax.result 4) (lane_f32 known.vmax_f32x8-vmax.result 5)
+        (lane_f32 known.vmax_f32x8-vmax.result 6) (lane_f32 known.vmax_f32x8-vmax.result 7) in
+    (omega, λ l hlt. (hlane l hlt).0,
+     (h_chain.0, subst is_nonneg h_seq_eq h_chain.1,
+      ap (λ y. eq lhs_hmax y) (sym h_seq_eq) ∙ h_chain.2))
+
+pub absmax_f32x8_opt-tail-preserved {𝓁} : absmax_f32x8_opt-tail-preserved-goal {𝓁}
+absmax_f32x8_opt-tail-preserved known =
+    let (hi, hsame) = known.tail.invariant in
+    let hstep = eq_absmax_step_congr known.tail.amax (absmax_prefix known.args.src.now known.tail.i) known.element-src.value hsame in
+    let hsrc = elem_lane_f32 known.args.src.now known.tail.i known.tail.i known.element-src.value refl known.element-src.is in
+    let h_amax : known.aabb_max_f32-amax.result ≡ absmax_step known.tail.amax known.element-src.value =
+        known.aabb_max_f32-amax.ensures.value ∙ ap (aabb_max_spec known.tail.amax) known.abs-2.ensures.value in
+    let h_rhs : absmax_step (absmax_prefix known.args.src.now known.tail.i) known.element-src.value
+              ≡ absmax_step (absmax_prefix known.args.src.now known.tail.i) (lane_f32 known.args.src.now known.tail.i) =
+        ap (absmax_step (absmax_prefix known.args.src.now known.tail.i)) hsrc in
+    let h_i : known.i.result ≡ suc known.tail.i = omega in
+    let h_next : absmax_prefix known.args.src.now known.i.result ≡ absmax_step (absmax_prefix known.args.src.now known.tail.i) (lane_f32 known.args.src.now known.tail.i) =
+        ap (absmax_prefix known.args.src.now) h_i in
+    let h_step_same : f32_same known.aabb_max_f32-amax.result (absmax_step (absmax_prefix known.args.src.now known.tail.i) known.element-src.value) =
+        (subst is_nonneg (sym h_amax) hstep.0,
+         hstep.1,
+         ap (λ x. eq x (absmax_step (absmax_prefix known.args.src.now known.tail.i) known.element-src.value)) h_amax ∙ hstep.2) in
+    (omega,
+     (h_step_same.0,
+      subst is_nonneg (sym (h_next ∙ sym h_rhs)) h_step_same.1,
+      ap (λ y. eq known.aabb_max_f32-amax.result y) (h_next ∙ sym h_rhs) ∙ h_step_same.2))
+
+pub quantize_block_opt-vec_quant-preserved {𝓁} : quantize_block_opt-vec_quant-preserved-goal {𝓁}
+quantize_block_opt-vec_quant-preserved known =
+    let (hi, hlen, hvals) = known.vec_quant.invariant in
+    let i0 = known.vec_quant.i in
+    let hvinv : (l : ℕ) → l < 8 → lane_f32 known.splat-vinv.result l ≡ known.div32-inv_absmax.result =
+        λ l hlt. splat_lane_eq 8 known.div32-inv_absmax.result known.splat-vinv.result l known.splat-vinv.ensures.value hlt in
+    let hidx = known.norm_to_lut_index_f32x8.ensures.value in
+    let base_out = known.vec_quant.out in
+    let o0 = set base_out i0 known.element-lut.value in
+    let o1 = set o0 (i0 + 1) known.element-lut-2.value in
+    let o2 = set o1 (i0 + 2) known.element-lut-3.value in
+    let o3 = set o2 (i0 + 3) known.element-lut-4.value in
+    let o4 = set o3 (i0 + 4) known.element-lut-5.value in
+    let o5 = set o4 (i0 + 5) known.element-lut-6.value in
+    let o6 = set o5 (i0 + 6) known.element-lut-7.value in
+    let o7 = set o6 (i0 + 7) known.element-lut-8.value in
+    let hmul : (l : ℕ) → l < 8 → clane_f32 known.mul.result l ≡ mul binary32 (lane_f32 known.args.src.now (i0 + l)) known.div32-inv_absmax.result =
+        λ l hlt.
+            simd_mul known.load_f32x8-v.result known.splat-vinv.result known.mul.result l
+                known.mul.ensures.value
+                (grind only (known.load_f32x8-v.range-length, hlt))
+                (grind only (known.splat-vinv.range-length, hlt))
+            ∙ ap (λ x. mul binary32 x (lane_f32 known.splat-vinv.result l)) (known.load_f32x8-v.ensures.value l hlt)
+            ∙ ap (λ y. mul binary32 (lane_f32 known.args.src.now (i0 + l)) y) (hvinv l hlt) in
+    let hidx_eq : (l : ℕ) → l < 8 → get_or known.norm_to_lut_index_f32x8.result l 0 ≡ norm_to_lut_index_spec (mul binary32 (lane_f32 known.args.src.now (i0 + l)) known.div32-inv_absmax.result) =
+        λ l hlt. hidx l hlt ∙ grind only (hmul l hlt, canon) in
+    let get_elem_set : (xs : List ℕ) (idx : ℕ) (v : ℕ) → idx < length xs → get_or (set xs idx v) idx 0 ≡ v =
+        λ xs idx v hlt. grind only (elements, lengths, hlt) in
+    let hlen_o0 : length o0 ≡ length base_out = grind only (lengths) in
+    let hlen_o1 : length o1 ≡ length base_out = grind only (lengths) in
+    let hlen_o2 : length o2 ≡ length base_out = grind only (lengths) in
+    let hlen_o3 : length o3 ≡ length base_out = grind only (lengths) in
+    let hlen_o4 : length o4 ≡ length base_out = grind only (lengths) in
+    let hlen_o5 : length o5 ≡ length base_out = grind only (lengths) in
+    let hlen_o6 : length o6 ≡ length base_out = grind only (lengths) in
+    let h_elem_eq : (l : ℕ) → l < 8 → (idx_v : ℕ) → (lut_v : ℕ)
+        → get_elem? known.to_array-idxs.result l ≡ Some idx_v
+        → get_elem? known.args.lut.now idx_v ≡ Some lut_v
+        → lut_v ≡ quantize_elem_spec known.args.lut.now (lane_f32 known.args.src.now (i0 + l)) known.absmax_f32x8_opt-amax.result =
+        λ l hlt idx_v lut_v h1 h2.
+            let he1 = get_elem_to_get_or known.to_array-idxs.result l idx_v h1
+                ∙ ap (λ xs. get_or xs l 0) known.to_array-idxs.ensures.value in
+            let he2 = get_elem_to_get_or known.args.lut.now idx_v lut_v h2 in
+            let hmul_div : mul binary32 (lane_f32 known.args.src.now (i0 + l)) known.div32-inv_absmax.result
+                         ≡ mul binary32 (lane_f32 known.args.src.now (i0 + l)) (div binary32 one32 known.absmax_f32x8_opt-amax.result) =
+                sym (mul-canon-r binary32 (lane_f32 known.args.src.now (i0 + l)) known.div32-inv_absmax.result)
+                ∙ ap (mul binary32 (lane_f32 known.args.src.now (i0 + l))) known.div32-inv_absmax.ensures.value in
+            he2 ∙ ap (λ idx. get_or known.args.lut.now idx 0) (he1 ∙ hidx_eq l hlt ∙ ap norm_to_lut_index_spec hmul_div)
+            ∙ sym (ap (λ b. cond b 0 (get_or known.args.lut.now (norm_to_lut_index_spec (mul binary32 (lane_f32 known.args.src.now (i0 + l)) (div binary32 one32 known.absmax_f32x8_opt-amax.result))) 0)) known.if-amax-eq0.is) in
+    (omega, grind only (hlen, lengths), λ k hk.
+        let cases : (k < i0) ⊎ (i0 ≤ k) = omega in
+        elim cases [
+          | inl lt ↦
+              get_or-set-ne o6 (i0 + 7) k known.element-lut-8.value 0 omega
+              ∙ get_or-set-ne o5 (i0 + 6) k known.element-lut-7.value 0 omega
+              ∙ get_or-set-ne o4 (i0 + 5) k known.element-lut-6.value 0 omega
+              ∙ get_or-set-ne o3 (i0 + 4) k known.element-lut-5.value 0 omega
+              ∙ get_or-set-ne o2 (i0 + 3) k known.element-lut-4.value 0 omega
+              ∙ get_or-set-ne o1 (i0 + 2) k known.element-lut-3.value 0 omega
+              ∙ get_or-set-ne o0 (i0 + 1) k known.element-lut-2.value 0 omega
+              ∙ get_or-set-ne base_out i0 k known.element-lut.value 0 omega
+              ∙ hvals k lt
+          | inr ge ↦
+              let d = k - i0 in
+              let hk_eq : i0 + d ≡ k = omega in
+              subst (λ j. get_or o7 j 0 ≡ quantize_elem_spec known.args.lut.now (lane_f32 known.args.src.now j) known.absmax_f32x8_opt-amax.result) hk_eq
+              (elim d as (λ m. m < 8 → get_or o7 (i0 + m) 0 ≡ quantize_elem_spec known.args.lut.now (lane_f32 known.args.src.now (i0 + m)) known.absmax_f32x8_opt-amax.result) [
+                | zero ↦ λ _.
+                    let e0 : i0 + 0 ≡ i0 = omega in
+                    get_or-set-ne o6 (i0 + 7) (i0 + 0) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 0) known.element-lut-7.value 0 omega
+                    ∙ get_or-set-ne o4 (i0 + 5) (i0 + 0) known.element-lut-6.value 0 omega
+                    ∙ get_or-set-ne o3 (i0 + 4) (i0 + 0) known.element-lut-5.value 0 omega
+                    ∙ get_or-set-ne o2 (i0 + 3) (i0 + 0) known.element-lut-4.value 0 omega
+                    ∙ get_or-set-ne o1 (i0 + 2) (i0 + 0) known.element-lut-3.value 0 omega
+                    ∙ get_or-set-ne o0 (i0 + 1) (i0 + 0) known.element-lut-2.value 0 omega
+                    ∙ ap (λ j. get_or (set base_out i0 known.element-lut.value) j 0) e0
+                    ∙ get_elem_set base_out i0 known.element-lut.value omega
+                    ∙ h_elem_eq 0 omega known.element-idxs.value known.element-lut.value known.element-idxs.is known.element-lut.is
+                | suc zero ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 1) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 1) known.element-lut-7.value 0 omega
+                    ∙ get_or-set-ne o4 (i0 + 5) (i0 + 1) known.element-lut-6.value 0 omega
+                    ∙ get_or-set-ne o3 (i0 + 4) (i0 + 1) known.element-lut-5.value 0 omega
+                    ∙ get_or-set-ne o2 (i0 + 3) (i0 + 1) known.element-lut-4.value 0 omega
+                    ∙ get_or-set-ne o1 (i0 + 2) (i0 + 1) known.element-lut-3.value 0 omega
+                    ∙ get_elem_set o0 (i0 + 1) known.element-lut-2.value omega
+                    ∙ h_elem_eq 1 omega known.element-idxs-2.value known.element-lut-2.value known.element-idxs-2.is known.element-lut-2.is
+                | suc (suc zero) ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 2) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 2) known.element-lut-7.value 0 omega
+                    ∙ get_or-set-ne o4 (i0 + 5) (i0 + 2) known.element-lut-6.value 0 omega
+                    ∙ get_or-set-ne o3 (i0 + 4) (i0 + 2) known.element-lut-5.value 0 omega
+                    ∙ get_or-set-ne o2 (i0 + 3) (i0 + 2) known.element-lut-4.value 0 omega
+                    ∙ get_elem_set o1 (i0 + 2) known.element-lut-3.value omega
+                    ∙ h_elem_eq 2 omega known.element-idxs-3.value known.element-lut-3.value known.element-idxs-3.is known.element-lut-3.is
+                | suc (suc (suc zero)) ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 3) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 3) known.element-lut-7.value 0 omega
+                    ∙ get_or-set-ne o4 (i0 + 5) (i0 + 3) known.element-lut-6.value 0 omega
+                    ∙ get_or-set-ne o3 (i0 + 4) (i0 + 3) known.element-lut-5.value 0 omega
+                    ∙ get_elem_set o2 (i0 + 3) known.element-lut-4.value omega
+                    ∙ h_elem_eq 3 omega known.element-idxs-4.value known.element-lut-4.value known.element-idxs-4.is known.element-lut-4.is
+                | suc (suc (suc (suc zero))) ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 4) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 4) known.element-lut-7.value 0 omega
+                    ∙ get_or-set-ne o4 (i0 + 5) (i0 + 4) known.element-lut-6.value 0 omega
+                    ∙ get_elem_set o3 (i0 + 4) known.element-lut-5.value omega
+                    ∙ h_elem_eq 4 omega known.element-idxs-5.value known.element-lut-5.value known.element-idxs-5.is known.element-lut-5.is
+                | suc (suc (suc (suc (suc zero)))) ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 5) known.element-lut-8.value 0 omega
+                    ∙ get_or-set-ne o5 (i0 + 6) (i0 + 5) known.element-lut-7.value 0 omega
+                    ∙ get_elem_set o4 (i0 + 5) known.element-lut-6.value omega
+                    ∙ h_elem_eq 5 omega known.element-idxs-6.value known.element-lut-6.value known.element-idxs-6.is known.element-lut-6.is
+                | suc (suc (suc (suc (suc (suc zero))))) ↦ λ _.
+                    get_or-set-ne o6 (i0 + 7) (i0 + 6) known.element-lut-8.value 0 omega
+                    ∙ get_elem_set o5 (i0 + 6) known.element-lut-7.value omega
+                    ∙ h_elem_eq 6 omega known.element-idxs-7.value known.element-lut-7.value known.element-idxs-7.is known.element-lut-7.is
+                | suc (suc (suc (suc (suc (suc (suc zero)))))) ↦ λ _.
+                    get_elem_set o6 (i0 + 7) known.element-lut-8.value omega
+                    ∙ h_elem_eq 7 omega known.element-idxs-8.value known.element-lut-8.value known.element-idxs-8.is known.element-lut-8.is
+                | suc (suc (suc (suc (suc (suc (suc (suc _))))))) ↦ λ bad. absurd (omega only bad)
+              ] omega)
+        ])
+
+pub quantize_block_opt-returns-clause-vals {𝓁} : quantize_block_opt-returns-clause-vals-goal {𝓁}
+quantize_block_opt-returns-clause-vals known k hk =
+    let hsame = known.absmax_f32x8_opt-amax.ensures.same in
+    let hcongr = eq_quantize_elem_congr known.args.lut.now (lane_f32 known.args.src.now k) known.absmax_f32x8_opt-amax.result (absmax_prefix known.args.src.now (length known.args.src.now)) hsame in
+    grind (hcongr, known.tail.invariant, known.end-out)

@@ -1,0 +1,29 @@
+-- SPDX-License-Identifier: MIT
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, ℕ, ◌%◌, ◌<◌, ◌≤◌
+from Rattle.bitsandbytes_base.crate.needs use norm_to_lut_index_scalar-returns-goal
+from Rattle.bitsandbytes_base.specs use half32, lut_half_max32, one32
+from Rattle.core.specs.Lemmas.Auto use auto, with_elements
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+from Rattle.dsp_core.specs.Lemmas.Canon use canon, float_as_unsigned-canon
+from Rattle.dsp_core.specs.Lemmas.SimdLanes use elem_lane_f32
+from RattleIeee.Arithmetic use add, mul_add
+from RattleIeee.Float use binary32
+from native.Bits use bit_and-two-pow-sub-one
+from native.List use elements, get_elem?-eq-get_or, lengths
+from std.Path use ap, sym, ◌∙◌
+
+pub ruleset default_tactic =
+    ( auto, with_elements, canon, elements, lengths, elem_lane_f32
+    , get_elem?-eq-get_or, bit_and-two-pow-sub-one, float_as_unsigned-canon )
+
+pub norm_to_lut_index_scalar-returns {𝓁} : norm_to_lut_index_scalar-returns-goal {𝓁}
+norm_to_lut_index_scalar-returns known =
+    let hmod = bit_and-two-pow-sub-one 16 known.f32_to_u32-idx.result in
+    let h1 = ap (λ x. x % 65536) known.f32_to_u32-idx.ensures.value in
+    let h2 = ap (λ x. x % 65536) (sym (float_as_unsigned-canon 32 known.mul_add.result)) in
+    let h3 = ap (λ x. float_as_unsigned 32 x % 65536) known.mul_add.ensures.value in
+    let h4 = ap (λ c. float_as_unsigned 32 (mul_add binary32 (add binary32 c one32) lut_half_max32 half32) % 65536) known.clamp_m1_1_scalar-c.ensures.value in
+    hmod ∙ h1 ∙ h2 ∙ h3 ∙ h4

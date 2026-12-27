@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Base scalar reference kernels (`bitsandbytes_base`) for blockwise 8-bit quantization.
+//!
+//! Matches `csrc/cpu_ops.cpp:574-664` (`quantize_cpu_impl<float>`):
+//! - Per-block `absmax` reduction with `std::max(acc, std::fabs(x))` starting from `+0.0f`
+//!   (`robust_max_spec` from `@rattle_dsp_proofs//dsp_core`).
+//! - When `absmax == 0.0f`, fills output with `0`.
+//! - Otherwise normalizes by `1.0f / absmax`, clamps via `min(max(v, -1.0f), 1.0f)`
+//!   (avoiding `NaN -> uint16_t` UB and matching ARM NEON lines 222-223), computes
+//!   `fma(v + 1.0f, 32767.5f, 0.5f)` truncated to `u32 & 0xFFFF`, and gathers from the
+//!   65536-byte LUT.
+
+use core::simd::prelude::*;
+use dsp_core::{div32, mul32};
+
+ghost { from native.List use get_or };
+ghost { from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned };
+ghost { from std.Bool use cond };
+ghost { from RattleIeee.Compare use eq };
+
+const NEG_ONE: f32 = -1.0_f32;
+const ONE: f32 = 1.0_f32;
+const HALF: f32 = 0.5_f32;
+const LUT_HALF_MAX: f32 = 32767.5_f32;
+
+#[inline(always)]
+pub fn f32_to_u32(x: f32) -> u32
+    ensures { result ≡ float_as_unsigned 32 x }
+{
+    f32x2::from_array([x, 0.0_f32]).cast::<u32>().to_array()[0]
+}
+
+#[inline(always)]
+pub fn aabb_max_f32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.aabb_max_spec a b }
+{
+    if a < b { b } else { a }
+}
+
+#[inline(always)]
+pub fn robust_min_f32(a: f32, b: f32) -> f32
+    ensures { result ≡ specs.robust_min_spec a b }
+{
+    if a < b { a } else { b }
+}
+
+#[inline(always)]
+pub fn clamp_m1_1_scalar(val: f32) -> f32
+    ensures { result ≡ specs.clamp_m1_1 val }
+{
+    robust_min_f32(aabb_max_f32(NEG_ONE, val), ONE)
+}
+
+#[inline(always)]
+pub fn norm_to_lut_index_scalar(val: f32) -> u32
+    ensures { result ≡ specs.norm_to_lut_index_spec val }
+{
+    let c = clamp_m1_1_scalar(val);
+    let idx = f32_to_u32((c + ONE).mul_add(LUT_HALF_MAX, HALF));
+    idx & 0xffff
+}
+
+#[inline(never)]
+pub fn absmax_scalar(src: &[f32]) -> f32
+    ensures { result ≡ specs.absmax_prefix src.now (length src.now) }
+{
+    let mut amax = 0.0_f32;
+    let mut i: usize = 0;
+    let n = src.len();
+    'scan: while i < n {
+        amax = aabb_max_f32(amax, src[i].abs());
+        i += 1;
+    }
+    amax
+}
+
+#[inline(never)]
+pub fn quantize_block_base(src: &[f32], lut: &[u8], out: &mut [u8]) -> f32
+    requires { (length lut.now ≡ 65536) × (length src.now ≡ length out.old) }
+    ensures amax { result ≡ specs.absmax_prefix src.now (length src.now) }
+    ensures len { length out.new ≡ length out.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or out.new k 0 ≡ specs.quantize_elem_spec lut.now (specs.lane_f32 src.now k) result
+    }
+{
+    let amax = absmax_scalar(src);
+    let n = src.len();
+    if amax == 0.0_f32 {
+        let mut i: usize = 0;
+        'zero_fill: while i < n {
+            out[i] = 0;
+            i += 1;
+        }
+        return amax;
+    }
+    let inv_absmax = div32(1.0_f32, amax);
+    let mut i: usize = 0;
+    'quant: while i < n {
+        let norm = mul32(src[i], inv_absmax);
+        let idx = norm_to_lut_index_scalar(norm) as usize;
+        out[i] = lut[idx];
+        i += 1;
+    }
+    amax
+}
+
+#[cfg(test)]
+#[test]
+fn test_base_kernels()
+    panics_only_if { ⊤ }
+{
+    let data: [f32; 9] = [-2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, 1.5, 0.25];
+    let amax = absmax_scalar(&data);
+    assert_eq!(amax, 2.0_f32);
+    assert_eq!(norm_to_lut_index_scalar(-2.0_f32), 0);
+    assert_eq!(norm_to_lut_index_scalar(-1.0_f32), 0);
+    assert_eq!(norm_to_lut_index_scalar(0.0_f32), 32768);
+    assert_eq!(norm_to_lut_index_scalar(1.0_f32), 65535);
+    assert_eq!(norm_to_lut_index_scalar(2.0_f32), 65535);
+    assert_eq!(norm_to_lut_index_scalar(f32::NAN), 0);
+}

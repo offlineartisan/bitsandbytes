@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT
+#![targets("x86_64-linux")]
+#![total]
+
+//! Proved 8-wide AVX2+FMA kernels (`bitsandbytes_opt`) for blockwise 8-bit quantization.
+//!
+//! Proves the EXACT same IEEE-754 specification as `bitsandbytes_base`
+//! (`0 ULP` / `0 LSB`, `#![total]`, `proved = True`, 0 axioms).
+
+use bitsandbytes_base::{aabb_max_f32, norm_to_lut_index_scalar};
+use core::simd::StdFloat;
+use core::simd::prelude::*;
+use dsp_core::{div32, load_f32x8, mul32};
+
+ghost { from native.List use get_or };
+ghost { from RattleIeee.Compare use eq };
+ghost { from RattleIeee.Float use canonicalize };
+ghost { from std.Bool use true };
+
+const NEG_ONE: f32 = -1.0_f32;
+const ONE: f32 = 1.0_f32;
+const HALF: f32 = 0.5_f32;
+const LUT_HALF_MAX: f32 = 32767.5_f32;
+
+#[inline(always)]
+fn vmax_f32x8(a: f32x8, b: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ canonicalize (specs.aabb_max_spec (specs.lane_f32 a l) (specs.lane_f32 b l))
+    }
+{
+    a.simd_lt(b).select(b, a)
+}
+
+#[inline(always)]
+fn vmin_f32x8(a: f32x8, b: f32x8) -> f32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            specs.clane_f32 result l
+            ≡ canonicalize (specs.robust_min_spec (specs.lane_f32 a l) (specs.lane_f32 b l))
+    }
+{
+    a.simd_lt(b).select(a, b)
+}
+
+#[inline(always)]
+pub fn norm_to_lut_index_f32x8(vals: f32x8) -> u32x8
+    ensures {
+        (l : ℕ) → l < 8 →
+            get_or result l 0 ≡ specs.norm_to_lut_index_spec (specs.lane_f32 vals l)
+    }
+{
+    let neg_one = f32x8::splat(NEG_ONE);
+    let one = f32x8::splat(ONE);
+    let half = f32x8::splat(HALF);
+    let lut_half_max = f32x8::splat(LUT_HALF_MAX);
+
+    let c0 = vmax_f32x8(neg_one, vals);
+    let c1 = vmin_f32x8(c0, one);
+    let scaled = (c1 + one).mul_add(lut_half_max, half);
+    scaled.cast::<u32>() & u32x8::splat(0xffff)
+}
+
+#[inline(always)]
+fn hmax_f32x8(v: f32x8) -> f32
+    ensures {
+        result ≡ specs.hmax8_spec
+            (specs.lane_f32 v 0) (specs.lane_f32 v 1)
+            (specs.lane_f32 v 2) (specs.lane_f32 v 3)
+            (specs.lane_f32 v 4) (specs.lane_f32 v 5)
+            (specs.lane_f32 v 6) (specs.lane_f32 v 7)
+    }
+{
+    let a = v.to_array();
+    let m01 = aabb_max_f32(a[0], a[1]);
+    let m23 = aabb_max_f32(a[2], a[3]);
+    let m45 = aabb_max_f32(a[4], a[5]);
+    let m67 = aabb_max_f32(a[6], a[7]);
+    let m03 = aabb_max_f32(m01, m23);
+    let m47 = aabb_max_f32(m45, m67);
+    aabb_max_f32(m03, m47)
+}
+
+#[inline(never)]
+pub fn absmax_f32x8_opt(src: &[f32]) -> f32
+    ensures same {
+        specs.f32_same result (specs.absmax_prefix src.now (length src.now))
+    }
+{
+    let n = src.len();
+    let mut vmax = f32x8::splat(0.0_f32);
+    let mut i: usize = 0;
+    'vec_scan: while i + 8 <= n {
+        let v = load_f32x8(src, i);
+        vmax = vmax_f32x8(vmax, v.abs());
+        i += 8;
+    }
+    let mut amax = hmax_f32x8(vmax);
+    'tail: while i < n {
+        amax = aabb_max_f32(amax, src[i].abs());
+        i += 1;
+    }
+    amax
+}
+
+#[inline(never)]
+pub fn quantize_block_opt(src: &[f32], lut: &[u8], out: &mut [u8]) -> f32
+    requires { (length lut.now ≡ 65536) × (length src.now ≡ length out.old) }
+    ensures amax_same {
+        specs.f32_same result (specs.absmax_prefix src.now (length src.now))
+    }
+    ensures len { length out.new ≡ length out.old }
+    ensures vals {
+        (k : ℕ) → k < length src.now →
+            get_or out.new k 0
+            ≡ specs.quantize_elem_spec lut.now (specs.lane_f32 src.now k) (specs.absmax_prefix src.now (length src.now))
+    }
+{
+    let amax = absmax_f32x8_opt(src);
+    let n = src.len();
+    if amax == 0.0_f32 {
+        let mut i: usize = 0;
+        'zero_fill: while i < n {
+            out[i] = 0;
+            i += 1;
+        }
+        return amax;
+    }
+    let inv_absmax = div32(1.0_f32, amax);
+    let vinv = f32x8::splat(inv_absmax);
+    let mut i: usize = 0;
+    'vec_quant: while i + 8 <= n {
+        let v = load_f32x8(src, i);
+        let idxs = norm_to_lut_index_f32x8(v * vinv).to_array();
+        out[i] = lut[idxs[0] as usize];
+        out[i + 1] = lut[idxs[1] as usize];
+        out[i + 2] = lut[idxs[2] as usize];
+        out[i + 3] = lut[idxs[3] as usize];
+        out[i + 4] = lut[idxs[4] as usize];
+        out[i + 5] = lut[idxs[5] as usize];
+        out[i + 6] = lut[idxs[6] as usize];
+        out[i + 7] = lut[idxs[7] as usize];
+        i += 8;
+    }
+    'tail: while i < n {
+        let idx = norm_to_lut_index_scalar(mul32(src[i], inv_absmax)) as usize;
+        out[i] = lut[idx];
+        i += 1;
+    }
+    amax
+}
+
+#[cfg(test)]
+#[test]
+fn test_opt_eq_base()
+    panics_only_if { ⊤ }
+{
+    let data: [f32; 17] = [
+        -3.5, -1.0, -0.5, -0.0, 0.0, 0.25, 0.5, 1.0,
+        f32::NAN, 0.75, -2.0, 1.25, -0.25, 0.0, 0.125, -0.75, 4.0,
+    ];
+    let ab = bitsandbytes_base::absmax_scalar(&data);
+    let ao = absmax_f32x8_opt(&data);
+    assert_eq!(ab, ao);
+    assert_eq!(ao, 4.0_f32);
+
+    let v = f32x8::from_array([-2.0, -1.0, -0.5, -0.0, 0.0, 0.5, 1.0, f32::NAN]);
+    let idxs = norm_to_lut_index_f32x8(v).to_array();
+    let arr = v.to_array();
+    assert_eq!(idxs[0], norm_to_lut_index_scalar(arr[0]));
+    assert_eq!(idxs[1], norm_to_lut_index_scalar(arr[1]));
+    assert_eq!(idxs[2], norm_to_lut_index_scalar(arr[2]));
+    assert_eq!(idxs[3], norm_to_lut_index_scalar(arr[3]));
+    assert_eq!(idxs[4], norm_to_lut_index_scalar(arr[4]));
+    assert_eq!(idxs[5], norm_to_lut_index_scalar(arr[5]));
+    assert_eq!(idxs[6], norm_to_lut_index_scalar(arr[6]));
+    assert_eq!(idxs[7], norm_to_lut_index_scalar(arr[7]));
+}

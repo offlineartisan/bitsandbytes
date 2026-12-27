@@ -1,0 +1,24 @@
+-- SPDX-License-Identifier: MIT
+pub from Rattle.bitsandbytes_base.specs use
+    aabb_max_spec, abs_f32, absmax_prefix, absmax_step, clamp_m1_1, clane_f32, half32, lane_f32,
+    lut_half_max32, neg_one32, norm_to_lut_index_spec, one32, quantize_elem_spec,
+    robust_min_spec, zero32
+from RattleGenerated.Prelude use false, true, ⊤, ◌≡◌
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, fin, inf, nan
+
+abbrev pub is_nonneg : Float → Type 0
+is_nonneg (nan _ _ _) = ⊥
+is_nonneg (inf false) = ⊤
+is_nonneg (inf true) = ⊥
+is_nonneg (fin false _ _) = ⊤
+is_nonneg (fin true _ _) = ⊥
+
+abbrev pub f32_same : Float → Float → Type 0
+f32_same a b = (is_nonneg a) × (is_nonneg b) × (eq a b ≡ true)
+
+abbrev pub hmax8_spec : Float → Float → Float → Float → Float → Float → Float → Float → Float
+hmax8_spec x0 x1 x2 x3 x4 x5 x6 x7 =
+    aabb_max_spec
+        (aabb_max_spec (aabb_max_spec x0 x1) (aabb_max_spec x2 x3))
+        (aabb_max_spec (aabb_max_spec x4 x5) (aabb_max_spec x6 x7))

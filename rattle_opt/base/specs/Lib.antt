@@ -1,0 +1,48 @@
+-- SPDX-License-Identifier: MIT
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌
+from Rattle.core.specs.Numbers.Int.Conversions use float_as_unsigned
+pub from Rattle.dsp_core.specs.Geom use aabb_max_spec, robust_min_spec
+pub from Rattle.dsp_core.specs.Lanes use clane_f32, lane_f32, zero32
+from RattleIeee.Arithmetic use add, div, mul, mul_add
+from RattleIeee.Bits use of_bits
+from RattleIeee.Compare use eq
+from RattleIeee.Float use Float, binary32, canonicalize, with_sign
+from native.List use get_or
+from std.Bool use cond, false, true
+from std.List use List
+
+abbrev pub one32 : Float
+one32 = of_bits binary32 1065353216
+
+abbrev pub neg_one32 : Float
+neg_one32 = of_bits binary32 3212836864
+
+abbrev pub half32 : Float
+half32 = of_bits binary32 1056964608
+
+abbrev pub lut_half_max32 : Float
+lut_half_max32 = of_bits binary32 1191182080
+
+abbrev pub abs_f32 : Float → Float
+abs_f32 x = with_sign false x
+
+abbrev pub absmax_step : Float → Float → Float
+absmax_step acc x = aabb_max_spec acc (abs_f32 x)
+
+abbrev pub absmax_prefix : List Float → ℕ → Float
+absmax_prefix _ zero = zero32
+absmax_prefix xs (suc k) = absmax_step (absmax_prefix xs k) (lane_f32 xs k)
+
+abbrev pub clamp_m1_1 : Float → Float
+clamp_m1_1 v = robust_min_spec (aabb_max_spec neg_one32 v) one32
+
+abbrev pub norm_to_lut_index_spec : Float → ℕ
+norm_to_lut_index_spec val =
+    let c = clamp_m1_1 val in
+    float_as_unsigned 32 (mul_add binary32 (add binary32 c one32) lut_half_max32 half32) % 65536
+
+abbrev pub quantize_elem_spec : List ℕ → Float → Float → ℕ
+quantize_elem_spec lut x amax =
+    cond (eq amax zero32)
+        0
+        (get_or lut (norm_to_lut_index_spec (mul binary32 x (div binary32 one32 amax))) 0)

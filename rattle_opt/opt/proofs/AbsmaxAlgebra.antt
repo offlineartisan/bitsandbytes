@@ -1,0 +1,450 @@
+-- SPDX-License-Identifier: MIT
+-- Exact IEEE-754 non-negative aabb_max_spec monoid & 8-lane striped reduction equivalence.
+-- Matches C++ `std::max(acc, std::fabs(x))` = `(acc < |x|) ? |x| : acc` ≡ `_mm256_max_ps(|x|, acc)`.
+-- Holds for ALL floats including ±0.0, ±inf, and NaN payloads (since `acc` starts at +0.0,
+-- and `aabb_max_spec acc (abs NaN) ≡ acc` for any non-NaN `acc`).
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌<◌
+from Rattle.bitsandbytes_opt.specs use
+    aabb_max_spec, abs_f32, absmax_prefix, absmax_step, f32_same, hmax8_spec, is_nonneg,
+    one32, quantize_elem_spec, zero32
+from RattleFloats.Proofs.Compare use eq_iff, lt_iff
+from RattleFloats.Proofs.Fractions use //_pos
+from RattleFloats.Proofs.Results use div_rounds
+from RattleFloats.Rounds use round_rat
+from RattleFloats.Solve.Rat use atom, follows, lin, ◌&◌
+from RattleFloats.Support.Numbers use T, pow_pos
+from RattleFloats.Value use IsFinite, val
+from RattleGenerated.Prelude use ⊤
+from RattleIeee.Arithmetic use div
+from RattleIeee.Compare use eq, lt
+from RattleIeee.Float use Float, binary32, down, fin, inf, nan, up
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from reals.Rational.Rat use ℚ, 𝟘, 𝟙, inv, ◌*◌ as ◌*ℚ◌, ◌<◌ as ◌<ℚ◌, ◌≤◌ as ◌≤ℚ◌, ◌//◌, ◌/◌
+from reals.Rational.RatLaws use mul-inv, mul-one, mul_comm, stable, total, ≤_trans, ℚ_algebra
+from reals.Solver.Order use ≤_of_≡
+from reals.Solver.Ring use zero-mul
+from std.Bool use Bool, cond, false, true
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub zero32_nonneg : is_nonneg zero32
+zero32_nonneg = tt
+
+down_pos_local : (e : ℤ) → 0 < down e
+down_pos_local (pos _) = omega
+down_pos_local (negsuc k) = pow_pos (suc k)
+
+up_pos_local : (e : ℤ) → 0 < up e
+up_pos_local (pos k) = pow_pos k
+up_pos_local (negsuc _) = omega
+
+fin_suc_val_nz : (k : ℕ) (e : ℤ) → ¬ (val (fin false (suc k) e) ≡ 𝟘)
+unfolding val
+fin_suc_val_nz k e h =
+    let hpos : 𝟘 <ℚ val (fin false (suc k) e) =
+        //_pos (suc k * up e) (down e) (grind only (up_pos_local e)) (down_pos_local e) in
+    hpos (≤_of_≡ ℚ_algebra _ _ h)
+
+inv_fin_suc_nz : (k : ℕ) (e : ℤ) → ¬ (val one32 / val (fin false (suc k) e) ≡ 𝟘)
+unfolding val
+inv_fin_suc_nz k e h =
+    let x : ℚ = val (fin false (suc k) e) in
+    let hnz : ¬ (x ≡ 𝟘) = fin_suc_val_nz k e in
+    let h_one : val one32 ≡ 𝟙 = refl in
+    let hone : 𝟘 <ℚ 𝟙 = //_pos 1 1 omega omega in
+    let h1 : 𝟙 ≡ 𝟘 =
+        sym (mul-inv x hnz)
+        ∙ mul_comm x (inv x)
+        ∙ ap (λ z. z *ℚ x) (sym (mul_comm 𝟙 (inv x) ∙ mul-one (inv x)))
+        ∙ ap (λ z. (z *ℚ inv x) *ℚ x) (sym h_one)
+        ∙ ap (λ z. z *ℚ x) h
+        ∙ zero-mul ℚ_algebra x in
+    hone (≤_of_≡ ℚ_algebra _ _ h1)
+
+pub amax_nan_r : (a : Float) → (s q : Bool) (p : ℕ) → aabb_max_spec a (nan s q p) ≡ a
+amax_nan_r (nan _ _ _) _ _ _ = refl
+amax_nan_r (inf _) _ _ _ = refl
+amax_nan_r (fin _ _ _) _ _ _ = refl
+
+pub amax_nonneg : (a b : Float) → is_nonneg a → is_nonneg b → is_nonneg (aabb_max_spec a b)
+amax_nonneg (nan _ _ _) _ ha _ = absurd ha
+amax_nonneg (inf true) _ ha _ = absurd ha
+amax_nonneg (fin true _ _) _ ha _ = absurd ha
+amax_nonneg _ (nan _ _ _) _ hb = absurd hb
+amax_nonneg _ (inf true) _ hb = absurd hb
+amax_nonneg _ (fin true _ _) _ hb = absurd hb
+amax_nonneg (inf false) (inf false) _ _ = tt
+amax_nonneg (inf false) (fin false _ _) _ _ = tt
+amax_nonneg (fin false _ _) (inf false) _ _ = tt
+amax_nonneg (fin false _ _) (fin false _ _) _ _ = grind
+
+pub absmax_step_nonneg : (a b : Float) → is_nonneg a → is_nonneg (absmax_step a b)
+absmax_step_nonneg a (nan _ _ _) ha = subst is_nonneg (sym (amax_nan_r a false _ _)) ha
+absmax_step_nonneg a (inf _) ha = amax_nonneg a (inf false) ha tt
+absmax_step_nonneg a (fin _ m e) ha = amax_nonneg a (fin false m e) ha tt
+
+pub absmax_prefix_nonneg : (xs : List Float) (k : ℕ) → is_nonneg (absmax_prefix xs k)
+absmax_prefix_nonneg _ zero = zero32_nonneg
+absmax_prefix_nonneg xs (suc k) = absmax_step_nonneg _ _ (absmax_prefix_nonneg xs k)
+
+pub eq_nonneg_refl : (a : Float) → is_nonneg a → eq a a ≡ true
+eq_nonneg_refl (nan _ _ _) ha = absurd ha
+eq_nonneg_refl (inf true) ha = absurd ha
+eq_nonneg_refl (fin true _ _) ha = absurd ha
+eq_nonneg_refl (inf false) _ = refl
+eq_nonneg_refl (fin false _ _) _ = grind
+
+pub eq_nonneg_sym : (a b : Float) → is_nonneg a → is_nonneg b → eq a b ≡ true → eq b a ≡ true
+eq_nonneg_sym (nan _ _ _) _ ha _ _ = absurd ha
+eq_nonneg_sym (inf true) _ ha _ _ = absurd ha
+eq_nonneg_sym (fin true _ _) _ ha _ _ = absurd ha
+eq_nonneg_sym _ (nan _ _ _) _ hb _ = absurd hb
+eq_nonneg_sym _ (inf true) _ hb _ = absurd hb
+eq_nonneg_sym _ (fin true _ _) _ hb _ = absurd hb
+eq_nonneg_sym (inf false) (inf false) _ _ _ = refl
+eq_nonneg_sym (inf false) (fin false _ _) _ _ h = absurd (grind only h)
+eq_nonneg_sym (fin false _ _) (inf false) _ _ h = absurd (grind only h)
+eq_nonneg_sym (fin false _ _) (fin false _ _) _ _ h = grind
+
+pub eq_nonneg_trans : (a b c : Float) → is_nonneg a → is_nonneg b → is_nonneg c
+    → eq a b ≡ true → eq b c ≡ true → eq a c ≡ true
+eq_nonneg_trans (nan _ _ _) _ _ ha _ _ _ _ = absurd ha
+eq_nonneg_trans (inf true) _ _ ha _ _ _ _ = absurd ha
+eq_nonneg_trans (fin true _ _) _ _ ha _ _ _ _ = absurd ha
+eq_nonneg_trans _ (nan _ _ _) _ _ hb _ _ _ = absurd hb
+eq_nonneg_trans _ (inf true) _ _ hb _ _ _ = absurd hb
+eq_nonneg_trans _ (fin true _ _) _ _ hb _ _ _ = absurd hb
+eq_nonneg_trans _ _ (nan _ _ _) _ _ hc _ _ = absurd hc
+eq_nonneg_trans _ _ (inf true) _ _ hc _ _ = absurd hc
+eq_nonneg_trans _ _ (fin true _ _) _ _ hc _ _ = absurd hc
+eq_nonneg_trans (inf false) (inf false) (inf false) _ _ _ _ _ = refl
+eq_nonneg_trans (inf false) (inf false) (fin false _ _) _ _ _ _ h2 = absurd (grind only h2)
+eq_nonneg_trans (inf false) (fin false _ _) _ _ _ _ h1 _ = absurd (grind only h1)
+eq_nonneg_trans (fin false _ _) (inf false) _ _ _ _ h1 _ = absurd (grind only h1)
+eq_nonneg_trans (fin false _ _) (fin false _ _) (inf false) _ _ _ _ h2 = absurd (grind only h2)
+eq_nonneg_trans (fin false m1 e1) (fin false m2 e2) (fin false m3 e3) _ _ _ h1 h2 =
+    let a1 = fin false m1 e1 in let a2 = fin false m2 e2 in let a3 = fin false m3 e3 in
+    let va = (eq_iff a1 a2 tt tt).0 (subst T (sym h1) tt) in
+    let vb = (eq_iff a2 a3 tt tt).0 (subst T (sym h2) tt) in
+    let hvc = (eq_iff a1 a3 tt tt).1 (va ∙ vb) in
+    elim (eq a1 a3) as (λ b. (eq a1 a3 ≡ b) → b ≡ true) [
+      | true ↦ λ _. refl
+      | false ↦ λ e. absurd (subst T e hvc)
+    ] refl
+
+pub f32_same_refl : (a : Float) → is_nonneg a → f32_same a a
+f32_same_refl a ha = (ha, ha, eq_nonneg_refl a ha)
+
+pub f32_same_sym : (a b : Float) → f32_same a b → f32_same b a
+f32_same_sym a b (ha, hb, h) = (hb, ha, eq_nonneg_sym a b ha hb h)
+
+pub f32_same_trans : (a b c : Float) → f32_same a b → f32_same b c → f32_same a c
+f32_same_trans a b c (ha, hb, h1) (_, hc, h2) = (ha, hc, eq_nonneg_trans a b c ha hb hc h1 h2)
+
+pub eq_amax_comm : (a b : Float) → is_nonneg a → is_nonneg b → eq (aabb_max_spec a b) (aabb_max_spec b a) ≡ true
+eq_amax_comm (nan _ _ _) _ ha _ = absurd ha
+eq_amax_comm (inf true) _ ha _ = absurd ha
+eq_amax_comm (fin true _ _) _ ha _ = absurd ha
+eq_amax_comm _ (nan _ _ _) _ hb = absurd hb
+eq_amax_comm _ (inf true) _ hb = absurd hb
+eq_amax_comm _ (fin true _ _) _ hb = absurd hb
+eq_amax_comm (inf false) (inf false) _ _ = refl
+eq_amax_comm (inf false) (fin false _ _) _ _ = refl
+eq_amax_comm (fin false _ _) (inf false) _ _ = refl
+eq_amax_comm (fin false _ _) (fin false _ _) _ _ = grind
+
+amax_inf_l : (x : Float) → is_nonneg x → aabb_max_spec (inf false) x ≡ inf false
+amax_inf_l (nan _ _ _) h = absurd h
+amax_inf_l (inf false) _ = refl
+amax_inf_l (inf true) h = absurd h
+amax_inf_l (fin false _ _) _ = refl
+amax_inf_l (fin true _ _) h = absurd h
+
+amax_inf_r : (x : Float) → is_nonneg x → aabb_max_spec x (inf false) ≡ inf false
+amax_inf_r (nan _ _ _) h = absurd h
+amax_inf_r (inf false) _ = refl
+amax_inf_r (inf true) h = absurd h
+amax_inf_r (fin false _ _) _ = refl
+amax_inf_r (fin true _ _) h = absurd h
+
+eq_true_of_T : (b : Bool) → T b → b ≡ true
+eq_true_of_T true _ = refl
+eq_true_of_T false h = absurd h
+
+eq_false_of_not_T : (b : Bool) → ¬ T b → b ≡ false
+eq_false_of_not_T true h = absurd (h tt)
+eq_false_of_not_T false _ = refl
+
+pub eq_amax_assoc : (a b c : Float) → is_nonneg a → is_nonneg b → is_nonneg c
+    → eq (aabb_max_spec (aabb_max_spec a b) c) (aabb_max_spec a (aabb_max_spec b c)) ≡ true
+eq_amax_assoc (nan _ _ _) _ _ ha _ _ = absurd ha
+eq_amax_assoc (inf true) _ _ ha _ _ = absurd ha
+eq_amax_assoc (fin true _ _) _ _ ha _ _ = absurd ha
+eq_amax_assoc _ (nan _ _ _) _ _ hb _ = absurd hb
+eq_amax_assoc _ (inf true) _ _ hb _ = absurd hb
+eq_amax_assoc _ (fin true _ _) _ _ hb _ = absurd hb
+eq_amax_assoc _ _ (nan _ _ _) _ _ hc = absurd hc
+eq_amax_assoc _ _ (inf true) _ _ hc = absurd hc
+eq_amax_assoc _ _ (fin true _ _) _ _ hc = absurd hc
+eq_amax_assoc (inf false) b c _ hb hc =
+    let hbc = amax_nonneg b c hb hc in
+    ap (λ x. eq (aabb_max_spec x c) (aabb_max_spec (inf false) (aabb_max_spec b c))) (amax_inf_l b hb)
+    ∙ ap (λ x. eq x (aabb_max_spec (inf false) (aabb_max_spec b c))) (amax_inf_l c hc)
+    ∙ ap (λ x. eq (inf false) x) (amax_inf_l (aabb_max_spec b c) hbc)
+eq_amax_assoc a (inf false) c ha _ hc =
+    ap (λ x. eq (aabb_max_spec x c) (aabb_max_spec a (aabb_max_spec (inf false) c))) (amax_inf_r a ha)
+    ∙ ap (λ x. eq x (aabb_max_spec a (aabb_max_spec (inf false) c))) (amax_inf_l c hc)
+    ∙ ap (λ x. eq (inf false) (aabb_max_spec a x)) (amax_inf_l c hc)
+    ∙ ap (λ x. eq (inf false) x) (amax_inf_r a ha)
+eq_amax_assoc a b (inf false) ha hb _ =
+    let hab = amax_nonneg a b ha hb in
+    ap (λ x. eq x (aabb_max_spec a (aabb_max_spec b (inf false)))) (amax_inf_r _ hab)
+    ∙ ap (λ x. eq (inf false) (aabb_max_spec a x)) (amax_inf_r b hb)
+    ∙ ap (λ x. eq (inf false) x) (amax_inf_r a ha)
+eq_amax_assoc (fin false m1 e1) (fin false m2 e2) (fin false m3 e3) _ _ _ =
+    let a = fin false m1 e1 in let b = fin false m2 e2 in let c = fin false m3 e3 in
+    let h_val : val (aabb_max_spec (aabb_max_spec a b) c) ≡ val (aabb_max_spec a (aabb_max_spec b c)) =
+        elim (lt a b) as (λ hab. lt a b ≡ hab → val (aabb_max_spec (cond hab b a) c) ≡ val (aabb_max_spec a (aabb_max_spec b c))) [
+          | true ↦ λ eab.
+              let vab = (lt_iff a b tt tt).0 (subst T (sym eab) tt) in
+              elim (lt b c) as (λ hbc. lt b c ≡ hbc → val (cond hbc c b) ≡ val (aabb_max_spec a (cond hbc c b))) [
+                | true ↦ λ ebc.
+                    let vbc = (lt_iff b c tt tt).0 (subst T (sym ebc) tt) in
+                    let vac : val a <ℚ val c = λ lca. vab (lin (total _ _ vbc & lca) (reify atom) unfold follows in tt) in
+                    let eac = eq_true_of_T (lt a c) ((lt_iff a c tt tt).1 vac) in
+                    sym (ap (λ t. val (cond t c a)) eac)
+                | false ↦ λ _. sym (ap (λ t. val (cond t b a)) eab)
+              ] refl
+          | false ↦ λ eab.
+              let nlt_ab : ¬ (val a <ℚ val b) = λ h. subst T eab ((lt_iff a b tt tt).1 h) in
+              elim (lt b c) as (λ hbc. lt b c ≡ hbc → val (aabb_max_spec a c) ≡ val (aabb_max_spec a (cond hbc c b))) [
+                | true ↦ λ _. refl
+                | false ↦ λ ebc.
+                    let nlt_bc : ¬ (val b <ℚ val c) = λ h. subst T ebc ((lt_iff b c tt tt).1 h) in
+                    let nlt_ac : ¬ (val a <ℚ val c) = λ vac.
+                        let vba : val b ≤ℚ val a = stable (val b) (val a) nlt_ab in
+                        let vcb : val c ≤ℚ val b = stable (val c) (val b) nlt_bc in
+                        vac (≤_trans _ _ _ vcb vba) in
+                    let eac = eq_false_of_not_T (lt a c) (λ h. nlt_ac ((lt_iff a c tt tt).0 h)) in
+                    ap (λ t. val (cond t c a)) eac ∙ sym (ap (λ t. val (cond t b a)) eab)
+              ] refl
+        ] refl in
+    let is_fin_amax : (x y : Float) → IsFinite x → IsFinite y → IsFinite (aabb_max_spec x y) =
+        λ x y hx hy. elim (lt x y) as (λ b. lt x y ≡ b → IsFinite (cond b y x)) [ | true ↦ λ _. hy | false ↦ λ _. hx ] refl in
+    let hfin_l : IsFinite (aabb_max_spec (aabb_max_spec a b) c) = is_fin_amax (aabb_max_spec a b) c (is_fin_amax a b tt tt) tt in
+    let hfin_r : IsFinite (aabb_max_spec a (aabb_max_spec b c)) = is_fin_amax a (aabb_max_spec b c) tt (is_fin_amax b c tt tt) in
+    eq_true_of_T _ ((eq_iff _ _ hfin_l hfin_r).1 h_val)
+
+pub eq_amax_congr : (a a' b b' : Float) → f32_same a a' → f32_same b b' → f32_same (aabb_max_spec a b) (aabb_max_spec a' b')
+eq_amax_congr (nan _ _ _) _ _ _ (ha, _, _) _ = absurd ha
+eq_amax_congr (inf true) _ _ _ (ha, _, _) _ = absurd ha
+eq_amax_congr (fin true _ _) _ _ _ (ha, _, _) _ = absurd ha
+eq_amax_congr _ (nan _ _ _) _ _ (_, ha', _) _ = absurd ha'
+eq_amax_congr _ (inf true) _ _ (_, ha', _) _ = absurd ha'
+eq_amax_congr _ (fin true _ _) _ _ (_, ha', _) _ = absurd ha'
+eq_amax_congr _ _ (nan _ _ _) _ _ (hb, _, _) = absurd hb
+eq_amax_congr _ _ (inf true) _ _ (hb, _, _) = absurd hb
+eq_amax_congr _ _ (fin true _ _) _ _ (hb, _, _) = absurd hb
+eq_amax_congr _ _ _ (nan _ _ _) _ (_, hb', _) = absurd hb'
+eq_amax_congr _ _ _ (inf true) _ (_, hb', _) = absurd hb'
+eq_amax_congr _ _ _ (fin true _ _) _ (_, hb', _) = absurd hb'
+eq_amax_congr (inf false) (inf false) b b' _ (hb, hb', _) =
+    (subst is_nonneg (sym (amax_inf_l b hb)) tt,
+     subst is_nonneg (sym (amax_inf_l b' hb')) tt,
+     ap (λ x. eq x (aabb_max_spec (inf false) b')) (amax_inf_l b hb)
+     ∙ ap (λ y. eq (inf false) y) (amax_inf_l b' hb'))
+eq_amax_congr a a' (inf false) (inf false) (ha, ha', _) _ =
+    (subst is_nonneg (sym (amax_inf_r a ha)) tt,
+     subst is_nonneg (sym (amax_inf_r a' ha')) tt,
+     ap (λ x. eq x (aabb_max_spec a' (inf false))) (amax_inf_r a ha)
+     ∙ ap (λ y. eq (inf false) y) (amax_inf_r a' ha'))
+eq_amax_congr (inf false) (fin false _ _) _ _ (_, _, h) _ = absurd (grind only h)
+eq_amax_congr (fin false _ _) (inf false) _ _ (_, _, h) _ = absurd (grind only h)
+eq_amax_congr _ _ (inf false) (fin false _ _) _ (_, _, h) = absurd (grind only h)
+eq_amax_congr _ _ (fin false _ _) (inf false) _ (_, _, h) = absurd (grind only h)
+eq_amax_congr (fin false m1 e1) (fin false m2 e2) (fin false m3 e3) (fin false m4 e4) (_, _, h1) (_, _, h2) =
+    let a1 = fin false m1 e1 in let a2 = fin false m2 e2 in
+    let b1 = fin false m3 e3 in let b2 = fin false m4 e4 in
+    let va : val a1 ≡ val a2 = (eq_iff a1 a2 tt tt).0 (subst T (sym h1) tt) in
+    let vb : val b1 ≡ val b2 = (eq_iff b1 b2 tt tt).0 (subst T (sym h2) tt) in
+    let h_case : (b : Bool) → lt a1 b1 ≡ b → f32_same (aabb_max_spec a1 b1) (aabb_max_spec a2 b2) =
+        λ b e. elim b as (λ z. (lt a1 b1 ≡ z) → f32_same (aabb_max_spec a1 b1) (aabb_max_spec a2 b2)) [
+          | true ↦ λ et.
+            let vlt = (lt_iff a1 b1 tt tt).0 (subst T (sym et) tt) in
+            let ht2 = (lt_iff a2 b2 tt tt).1 (subst (λ x. x <ℚ val b2) va (subst (λ y. val a1 <ℚ y) vb vlt)) in
+            let hc = eq_true_of_T (lt a2 b2) ht2 in
+            (subst is_nonneg (sym (ap (λ c. cond c b1 a1) et)) tt,
+             subst is_nonneg (sym (ap (λ c. cond c b2 a2) hc)) tt,
+             ap (λ c. eq (cond c b1 a1) (aabb_max_spec a2 b2)) et
+             ∙ ap (λ c. eq b1 (cond c b2 a2)) hc ∙ h2)
+          | false ↦ λ ef.
+            let nlt2 : ¬ T (lt a2 b2) = λ ht2.
+                let vlt2 = (lt_iff a2 b2 tt tt).0 ht2 in
+                let vlt1 = subst (λ x. x <ℚ val b1) (sym va) (subst (λ y. val a2 <ℚ y) (sym vb) vlt2) in
+                subst T ef ((lt_iff a1 b1 tt tt).1 vlt1) in
+            let hc = eq_false_of_not_T (lt a2 b2) nlt2 in
+            (subst is_nonneg (sym (ap (λ c. cond c b1 a1) ef)) tt,
+             subst is_nonneg (sym (ap (λ c. cond c b2 a2) hc)) tt,
+             ap (λ c. eq (cond c b1 a1) (aabb_max_spec a2 b2)) ef
+             ∙ ap (λ c. eq a1 (cond c b2 a2)) hc ∙ h1)
+        ] e in
+    h_case (lt a1 b1) refl
+
+pub eq_absmax_step_congr : (a a' x : Float) → f32_same a a' → f32_same (absmax_step a x) (absmax_step a' x)
+eq_absmax_step_congr a a' (nan _ q p) hs =
+    let (ha, ha', he) = hs in
+    (subst is_nonneg (sym (amax_nan_r a false q p)) ha,
+     subst is_nonneg (sym (amax_nan_r a' false q p)) ha',
+     subst (λ x. eq x (aabb_max_spec a' (nan false q p)) ≡ true) (sym (amax_nan_r a false q p))
+        (subst (λ y. eq a y ≡ true) (sym (amax_nan_r a' false q p)) he))
+eq_absmax_step_congr a a' (inf _) hs = eq_amax_congr a a' (inf false) (inf false) hs (tt, tt, refl)
+eq_absmax_step_congr a a' (fin _ m e) hs = eq_amax_congr a a' (fin false m e) (fin false m e) hs (tt, tt, grind)
+
+pub eq_absmax_step_swap : (a b x : Float) → is_nonneg a → is_nonneg b
+    → f32_same (absmax_step (aabb_max_spec a b) x) (aabb_max_spec (absmax_step a x) b)
+eq_absmax_step_swap a b (nan s q p) ha hb =
+    let hr = amax_nonneg a b ha hb in
+    (absmax_step_nonneg (aabb_max_spec a b) (nan s q p) hr, amax_nonneg _ _ (absmax_step_nonneg a (nan s q p) ha) hb,
+     ap (λ x. eq x (aabb_max_spec (absmax_step a (nan false q p)) b)) (amax_nan_r _ false q p)
+     ∙ ap (λ y. eq (aabb_max_spec a b) (aabb_max_spec y b)) (amax_nan_r a false q p)
+     ∙ eq_nonneg_refl _ hr)
+eq_absmax_step_swap a b (inf _) ha hb =
+    let c : Float = inf false in
+    let p1 = eq_amax_assoc a b c ha hb tt in
+    let p2 = eq_amax_congr a a (aabb_max_spec b c) (aabb_max_spec c b) (f32_same_refl a ha) (amax_nonneg b c hb tt, amax_nonneg c b tt hb, eq_amax_comm b c hb tt) in
+    let p3 = eq_amax_assoc a c b ha tt hb in
+    (amax_nonneg _ _ (amax_nonneg a b ha hb) tt,
+     amax_nonneg _ _ (amax_nonneg a c ha tt) hb,
+     eq_nonneg_trans _ _ _ (amax_nonneg _ _ (amax_nonneg a b ha hb) tt) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) (amax_nonneg _ _ (amax_nonneg a c ha tt) hb)
+        (eq_nonneg_trans _ _ _ (amax_nonneg _ _ (amax_nonneg a b ha hb) tt) (amax_nonneg a _ ha (amax_nonneg b c hb tt)) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) p1 p2.2)
+        (eq_nonneg_sym _ _ (amax_nonneg _ _ (amax_nonneg a c ha tt) hb) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) p3))
+eq_absmax_step_swap a b (fin _ m e) ha hb =
+    let c : Float = fin false m e in
+    let p1 = eq_amax_assoc a b c ha hb tt in
+    let p2 = eq_amax_congr a a (aabb_max_spec b c) (aabb_max_spec c b) (f32_same_refl a ha) (amax_nonneg b c hb tt, amax_nonneg c b tt hb, eq_amax_comm b c hb tt) in
+    let p3 = eq_amax_assoc a c b ha tt hb in
+    (amax_nonneg _ _ (amax_nonneg a b ha hb) tt,
+     amax_nonneg _ _ (amax_nonneg a c ha tt) hb,
+     eq_nonneg_trans _ _ _ (amax_nonneg _ _ (amax_nonneg a b ha hb) tt) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) (amax_nonneg _ _ (amax_nonneg a c ha tt) hb)
+        (eq_nonneg_trans _ _ _ (amax_nonneg _ _ (amax_nonneg a b ha hb) tt) (amax_nonneg a _ ha (amax_nonneg b c hb tt)) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) p1 p2.2)
+        (eq_nonneg_sym _ _ (amax_nonneg _ _ (amax_nonneg a c ha tt) hb) (amax_nonneg a _ ha (amax_nonneg c b tt hb)) p3))
+
+pub hmax8_step_lane : (a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 : Float)
+    → is_nonneg a0 → is_nonneg a1 → is_nonneg a2 → is_nonneg a3
+    → is_nonneg a4 → is_nonneg a5 → is_nonneg a6 → is_nonneg a7
+    → f32_same
+        (hmax8_spec (absmax_step a0 b0) (absmax_step a1 b1) (absmax_step a2 b2) (absmax_step a3 b3)
+                    (absmax_step a4 b4) (absmax_step a5 b5) (absmax_step a6 b6) (absmax_step a7 b7))
+        (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step (absmax_step
+            (hmax8_spec a0 a1 a2 a3 a4 a5 a6 a7) b0) b1) b2) b3) b4) b5) b6) b7)
+hmax8_step_lane a0 a1 a2 a3 a4 a5 a6 a7 b0 b1 b2 b3 b4 b5 b6 b7 h0 h1 h2 h3 h4 h5 h6 h7 =
+    let s : Float → Float → Float = absmax_step in
+    let rm : Float → Float → Float = aabb_max_spec in
+    let step_l : (x y z : Float) → is_nonneg x → is_nonneg y → f32_same (rm (s x z) y) (s (rm x y) z) =
+        λ x y z hx hy. f32_same_sym _ _ (eq_absmax_step_swap x y z hx hy) in
+    let step_r : (x y z : Float) → is_nonneg x → is_nonneg y → f32_same (rm x (s y z)) (s (rm x y) z) =
+        λ x y z hx hy.
+            f32_same_trans _ _ _
+                (amax_nonneg _ _ hx (absmax_step_nonneg y z hy), amax_nonneg _ _ (absmax_step_nonneg y z hy) hx, eq_amax_comm x (s y z) hx (absmax_step_nonneg y z hy))
+                (f32_same_trans _ _ _
+                    (step_l y x z hy hx)
+                    (eq_absmax_step_congr (rm y x) (rm x y) z (amax_nonneg _ _ hy hx, amax_nonneg _ _ hx hy, eq_amax_comm y x hy hx))) in
+    let pair : (x y bx by : Float) → is_nonneg x → is_nonneg y → f32_same (rm (s x bx) (s y by)) (s (s (rm x y) bx) by) =
+        λ x y bx by hx hy.
+            f32_same_trans _ _ _
+                (step_r (s x bx) y by (absmax_step_nonneg x bx hx) hy)
+                (eq_absmax_step_congr (rm (s x bx) y) (s (rm x y) bx) by (step_l x y bx hx hy)) in
+    let m01 = rm a0 a1 in let hm01 = amax_nonneg _ _ h0 h1 in
+    let m23 = rm a2 a3 in let hm23 = amax_nonneg _ _ h2 h3 in
+    let m45 = rm a4 a5 in let hm45 = amax_nonneg _ _ h4 h5 in
+    let m67 = rm a6 a7 in let hm67 = amax_nonneg _ _ h6 h7 in
+    let m03 = rm m01 m23 in let hm03 = amax_nonneg _ _ hm01 hm23 in
+    let m47 = rm m45 m67 in let hm47 = amax_nonneg _ _ hm45 hm67 in
+    let p01 = pair a0 a1 b0 b1 h0 h1 in
+    let p23 = pair a2 a3 b2 b3 h2 h3 in
+    let p45 = pair a4 a5 b4 b5 h4 h5 in
+    let p67 = pair a6 a7 b6 b7 h6 h7 in
+    let lift_l2 : (x y z w : Float) → is_nonneg x → is_nonneg y → f32_same (rm (s (s x z) w) y) (s (s (rm x y) z) w) =
+        λ x y z w hx hy.
+            f32_same_trans _ _ _
+                (step_l (s x z) y w (absmax_step_nonneg x z hx) hy)
+                (eq_absmax_step_congr (rm (s x z) y) (s (rm x y) z) w (step_l x y z hx hy)) in
+    let lift_r2 : (x y z w : Float) → is_nonneg x → is_nonneg y → f32_same (rm x (s (s y z) w)) (s (s (rm x y) z) w) =
+        λ x y z w hx hy.
+            f32_same_trans _ _ _
+                (step_r x (s y z) w hx (absmax_step_nonneg y z hy))
+                (eq_absmax_step_congr (rm x (s y z)) (s (rm x y) z) w (step_r x y z hx hy)) in
+    let lift_l4 : (x y z0 z1 z2 z3 : Float) → is_nonneg x → is_nonneg y
+        → f32_same (rm (s (s (s (s x z0) z1) z2) z3) y) (s (s (s (s (rm x y) z0) z1) z2) z3) =
+        λ x y z0 z1 z2 z3 hx hy.
+            f32_same_trans _ _ _
+                (lift_l2 (s (s x z0) z1) y z2 z3 (absmax_step_nonneg _ z1 (absmax_step_nonneg x z0 hx)) hy)
+                (eq_absmax_step_congr _ _ z3 (eq_absmax_step_congr _ _ z2 (lift_l2 x y z0 z1 hx hy))) in
+    let lift_r4 : (x y z0 z1 z2 z3 : Float) → is_nonneg x → is_nonneg y
+        → f32_same (rm x (s (s (s (s y z0) z1) z2) z3)) (s (s (s (s (rm x y) z0) z1) z2) z3) =
+        λ x y z0 z1 z2 z3 hx hy.
+            f32_same_trans _ _ _
+                (lift_r2 x (s (s y z0) z1) z2 z3 hx (absmax_step_nonneg _ z1 (absmax_step_nonneg y z0 hy)))
+                (eq_absmax_step_congr _ _ z3 (eq_absmax_step_congr _ _ z2 (lift_r2 x y z0 z1 hx hy))) in
+    let q03 : f32_same (rm (rm (s a0 b0) (s a1 b1)) (rm (s a2 b2) (s a3 b3))) (s (s (s (s m03 b0) b1) b2) b3) =
+        let h1 = eq_amax_congr _ _ _ _ p01 p23 in
+        let ha_l = absmax_step_nonneg _ b1 (absmax_step_nonneg _ b0 hm01) in
+        let t1 = lift_r2 (s (s m01 b0) b1) m23 b2 b3 ha_l hm23 in
+        let t2 = eq_absmax_step_congr _ _ b3 (eq_absmax_step_congr _ _ b2 (lift_l2 m01 m23 b0 b1 hm01 hm23)) in
+        f32_same_trans _ _ _ h1 (f32_same_trans _ _ _ t1 t2) in
+    let q47 : f32_same (rm (rm (s a4 b4) (s a5 b5)) (rm (s a6 b6) (s a7 b7))) (s (s (s (s m47 b4) b5) b6) b7) =
+        let h1 = eq_amax_congr _ _ _ _ p45 p67 in
+        let ha_l = absmax_step_nonneg _ b5 (absmax_step_nonneg _ b4 hm45) in
+        let t1 = lift_r2 (s (s m45 b4) b5) m67 b6 b7 ha_l hm67 in
+        let t2 = eq_absmax_step_congr _ _ b7 (eq_absmax_step_congr _ _ b6 (lift_l2 m45 m67 b4 b5 hm45 hm67)) in
+        f32_same_trans _ _ _ h1 (f32_same_trans _ _ _ t1 t2) in
+    let h_top1 = eq_amax_congr _ _ _ _ q03 q47 in
+    let h_top2 = lift_r4 (s (s (s (s m03 b0) b1) b2) b3) m47 b4 b5 b6 b7
+        (absmax_step_nonneg _ b3 (absmax_step_nonneg _ b2 (absmax_step_nonneg _ b1 (absmax_step_nonneg _ b0 hm03)))) hm47 in
+    let h_top3 = eq_absmax_step_congr _ _ b7 (eq_absmax_step_congr _ _ b6 (eq_absmax_step_congr _ _ b5 (eq_absmax_step_congr _ _ b4 (lift_l4 m03 m47 b0 b1 b2 b3 hm03 hm47)))) in
+    f32_same_trans _ _ _ h_top1 (f32_same_trans _ _ _ h_top2 h_top3)
+
+pub eq_zero_congr : (a b : Float) → f32_same a b → eq a zero32 ≡ eq b zero32
+eq_zero_congr (nan _ _ _) _ (ha, _, _) = absurd ha
+eq_zero_congr (inf true) _ (ha, _, _) = absurd ha
+eq_zero_congr (fin true _ _) _ (ha, _, _) = absurd ha
+eq_zero_congr _ (nan _ _ _) (_, hb, _) = absurd hb
+eq_zero_congr _ (inf true) (_, hb, _) = absurd hb
+eq_zero_congr _ (fin true _ _) (_, hb, _) = absurd hb
+eq_zero_congr (inf false) (inf false) _ = refl
+eq_zero_congr (inf false) (fin false _ _) (_, _, h) = absurd (grind only h)
+eq_zero_congr (fin false _ _) (inf false) (_, _, h) = absurd (grind only h)
+eq_zero_congr (fin false _ _) (fin false _ _) (_, _, h) = grind
+
+pub eq_div_one_congr : (a b : Float) → f32_same a b → div binary32 one32 a ≡ div binary32 one32 b
+eq_div_one_congr (nan _ _ _) _ (ha, _, _) = absurd ha
+eq_div_one_congr (inf true) _ (ha, _, _) = absurd ha
+eq_div_one_congr (fin true _ _) _ (ha, _, _) = absurd ha
+eq_div_one_congr _ (nan _ _ _) (_, hb, _) = absurd hb
+eq_div_one_congr _ (inf true) (_, hb, _) = absurd hb
+eq_div_one_congr _ (fin true _ _) (_, hb, _) = absurd hb
+eq_div_one_congr (inf false) (inf false) _ = refl
+eq_div_one_congr (inf false) (fin false _ _) (_, _, h) = absurd (grind only h)
+eq_div_one_congr (fin false _ _) (inf false) (_, _, h) = absurd (grind only h)
+eq_div_one_congr (fin false m1 e1) (fin false m2 e2) (_, _, h) =
+    let b = fin false m2 e2 in
+    elim m1 as (λ k. (eq (fin false k e1) b ≡ true) → div binary32 one32 (fin false k e1) ≡ div binary32 one32 b) [
+      | zero ↦ λ hz.
+          let hm2 : m2 ≡ 0 = grind only hz in
+          rw hm2 refl
+      | suc k ↦ λ hnz.
+          let hva : val (fin false (suc k) e1) ≡ val b = (eq_iff (fin false (suc k) e1) b tt tt).0 (subst T (sym hnz) tt) in
+          let hnz1 = fin_suc_val_nz k e1 in
+          let hnz2 : ¬ (val b ≡ 𝟘) = λ z. hnz1 (hva ∙ z) in
+          let hq1 = inv_fin_suc_nz k e1 in
+          let hq2 : ¬ (val one32 / val b ≡ 𝟘) = λ z. hq1 (ap (λ v. val one32 / v) hva ∙ z) in
+          div_rounds binary32 one32 (fin false (suc k) e1) tt tt hnz1 hq1
+          ∙ ap (λ v. round_rat binary32 (val one32 / v)) hva
+          ∙ sym (div_rounds binary32 one32 b tt tt hnz2 hq2)
+    ] h
+
+pub eq_quantize_elem_congr : (lut : List ℕ) (x a b : Float) → f32_same a b
+    → quantize_elem_spec lut x a ≡ quantize_elem_spec lut x b
+eq_quantize_elem_congr lut x a b hs =
+    rw (eq_zero_congr a b hs, eq_div_one_congr a b hs) refl
