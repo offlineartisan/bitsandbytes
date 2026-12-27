@@ -1,7 +1,7 @@
 # TARGET_SHEET — `bitsandbytes-foundation/bitsandbytes`
 
 - **Repository:** `bitsandbytes-foundation/bitsandbytes` (`upstream/main` @ `43bbf8b`)
-- **Local checkout:** `/home/offlineartisan/code/rattle-scratchpad/bitsandbytes`
+- **Local checkout:** `<repo>`
 - **Root license:** MIT (`LICENSE`). `NOTICE.md` notes PyTorch is BSD; `csrc/cpu_ops.cpp` has no separate copyleft header — MIT applies. `rattle-opt` may be published on our fork (`--push-rattle-opt`).
 - **CLA/DCO:** None detected in `CONTRIBUTING.md`.
 - **AI policy:** No AI ban in `CONTRIBUTING.md`, `CLAUDE.md`, `README.md`, or `CODE_OF_CONDUCT.md`. Repo ships `CLAUDE.md` and `agents/` contributor guides.
